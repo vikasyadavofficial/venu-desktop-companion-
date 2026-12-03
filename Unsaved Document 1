@@ -1,0 +1,1144 @@
+
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <math.h>
+
+// =====================================================
+// DISPLAY CONFIGURATION
+// =====================================================
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+#define OLED_ADDRESS 0x3C
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  OLED_RESET
+);
+
+// =====================================================
+// PIN CONFIGURATION
+// =====================================================
+
+#define SDA_PIN 21
+#define SCL_PIN 22
+
+#define STUDY_BUTTON 18
+
+#define MPU_ADDRESS 0x68
+
+#define TRIG_PIN 32
+#define ECHO_PIN 26
+#define DISTANCE_BUTTON 27
+
+// =====================================================
+// MPU6050 VARIABLES
+// =====================================================
+
+int16_t ax, ay, az;
+
+int16_t previousAX = 0;
+int16_t previousAY = 0;
+int16_t previousAZ = 0;
+
+bool firstSensorReading = true;
+
+unsigned long lastSensorRead = 0;
+
+const unsigned long SENSOR_INTERVAL = 50;
+
+const float AMAZED_MOVEMENT = 1800.0;
+const float DIZZY_MOVEMENT = 9000.0;
+
+// =====================================================
+// EXPRESSION VARIABLES
+// =====================================================
+
+enum Face {
+  HAPPY,
+  AMAZED,
+  DIZZY
+};
+
+Face currentFace = HAPPY;
+Face candidateFace = HAPPY;
+
+unsigned long expressionUntil = 0;
+unsigned long candidateSince = 0;
+unsigned long lastFaceChange = 0;
+
+const unsigned long CHANGE_DELAY = 300;
+const unsigned long MIN_FACE_TIME = 1200;
+
+const unsigned long AMAZED_DURATION = 1200;
+const unsigned long DIZZY_DURATION = 1800;
+
+// =====================================================
+// DISTANCE MODE VARIABLES
+// =====================================================
+
+bool distanceModeEnabled = false;
+
+float distanceCm = 0;
+bool distanceValid = false;
+
+unsigned long lastDistanceRead = 0;
+
+const unsigned long DISTANCE_INTERVAL = 300;
+
+bool lastDistanceButtonReading = HIGH;
+bool stableDistanceButtonState = HIGH;
+
+unsigned long lastDistanceButtonChange = 0;
+
+const unsigned long DISTANCE_DEBOUNCE = 40;
+
+bool distanceButtonPressed = false;
+bool distanceLongPressHandled = false;
+
+unsigned long distanceButtonPressTime = 0;
+
+// =====================================================
+// BUBBLE GAME VARIABLES
+// =====================================================
+
+bool gameMode = false;
+
+const int BUBBLE_COUNT = 6;
+
+// Compact arrangement gives the bubbles more room
+float bubbleX[BUBBLE_COUNT] = {
+  18, 35, 52, 69, 86, 103
+};
+
+const int bubbleRadius[BUBBLE_COUNT] = {
+  4, 5, 3, 6, 4, 3
+};
+
+const int GROUND_Y = 61;
+
+// Continuous movement physics
+float gameVelocityX = 0;
+float gameCenterAY = 0;
+
+unsigned long lastGameUpdate = 0;
+
+const unsigned long GAME_INTERVAL = 30;
+
+const float GAME_MAX_SPEED = 2.0;
+const float GAME_ACCELERATION = 0.035;
+const float GAME_FRICTION = 0.998;
+const float GAME_DEADZONE = 1000.0;
+
+// =====================================================
+// STUDY TIMER VARIABLES
+// =====================================================
+
+bool studyScreen = false;
+bool studying = false;
+
+unsigned long sessionStart = 0;
+unsigned long accumulatedTime = 0;
+unsigned long lastTimerRefresh = 0;
+
+const unsigned long TIMER_REFRESH = 250;
+
+// =====================================================
+// STUDY BUTTON VARIABLES
+// =====================================================
+
+bool lastButtonReading = HIGH;
+bool stableButtonState = HIGH;
+
+unsigned long lastButtonChange = 0;
+unsigned long buttonPressTime = 0;
+unsigned long lastClickTime = 0;
+
+bool buttonWasPressed = false;
+bool longPressHandled = false;
+bool waitingForSecondClick = false;
+
+const unsigned long DEBOUNCE_TIME = 40;
+const unsigned long DOUBLE_CLICK_TIME = 350;
+const unsigned long LONG_PRESS_TIME = 2000;
+
+// =====================================================
+// ROBOT FRAME
+// =====================================================
+
+void drawRobotFrame() {
+
+  display.clearDisplay();
+
+  display.fillRoundRect(
+    7, 0, 114, 64, 25,
+    SSD1306_WHITE
+  );
+
+  display.fillRoundRect(
+    14, 7, 100, 50, 19,
+    SSD1306_BLACK
+  );
+}
+
+// =====================================================
+// HAPPY EXPRESSION
+// =====================================================
+
+void drawHappy() {
+
+  drawRobotFrame();
+
+  display.fillCircle(43, 27, 6, SSD1306_WHITE);
+  display.fillCircle(85, 27, 6, SSD1306_WHITE);
+
+  display.drawLine(51, 42, 56, 45, SSD1306_WHITE);
+  display.drawLine(56, 45, 64, 46, SSD1306_WHITE);
+  display.drawLine(64, 46, 72, 45, SSD1306_WHITE);
+  display.drawLine(72, 45, 77, 42, SSD1306_WHITE);
+
+  display.display();
+}
+
+// =====================================================
+// AMAZED EXPRESSION
+// =====================================================
+
+void drawAmazed() {
+
+  drawRobotFrame();
+
+  display.fillCircle(43, 27, 8, SSD1306_WHITE);
+  display.fillCircle(85, 27, 8, SSD1306_WHITE);
+
+  display.drawCircle(64, 44, 5, SSD1306_WHITE);
+
+  display.display();
+}
+
+// =====================================================
+// DIZZY EXPRESSION
+// =====================================================
+
+void drawDizzy() {
+
+  drawRobotFrame();
+
+  display.drawLine(36, 20, 50, 34, SSD1306_WHITE);
+  display.drawLine(50, 20, 36, 34, SSD1306_WHITE);
+
+  display.drawLine(78, 20, 92, 34, SSD1306_WHITE);
+  display.drawLine(92, 20, 78, 34, SSD1306_WHITE);
+
+  display.drawLine(49, 44, 56, 41, SSD1306_WHITE);
+  display.drawLine(56, 41, 63, 45, SSD1306_WHITE);
+  display.drawLine(63, 45, 70, 41, SSD1306_WHITE);
+  display.drawLine(70, 41, 78, 44, SSD1306_WHITE);
+
+  display.drawLine(24, 12, 24, 18, SSD1306_WHITE);
+  display.drawLine(21, 15, 27, 15, SSD1306_WHITE);
+
+  display.drawLine(103, 12, 103, 18, SSD1306_WHITE);
+  display.drawLine(100, 15, 106, 15, SSD1306_WHITE);
+
+  display.display();
+}
+
+// =====================================================
+// DISTANCE SCREEN
+// =====================================================
+
+void drawDistanceScreen() {
+
+  display.clearDisplay();
+
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(30, 5);
+  display.print("DISTANCE MODE");
+
+  display.drawLine(10, 17, 118, 17, SSD1306_WHITE);
+
+  if (distanceValid) {
+
+    char value[12];
+
+    snprintf(value, sizeof(value), "%.0f", distanceCm);
+
+    display.setTextSize(3);
+
+    int16_t x1, y1;
+    uint16_t w, h;
+
+    display.getTextBounds(
+      value, 0, 0, &x1, &y1, &w, &h
+    );
+
+    display.setCursor((SCREEN_WIDTH - w) / 2, 25);
+    display.print(value);
+
+    display.setTextSize(1);
+    display.setCursor(53, 51);
+    display.print("cm");
+  }
+  else {
+
+    display.setTextSize(2);
+    display.setCursor(25, 31);
+    display.print("NO ECHO");
+  }
+
+  display.display();
+}
+
+// =====================================================
+// BUBBLE GAME SCREEN
+// =====================================================
+
+void drawBubbleGameScreen() {
+
+  display.clearDisplay();
+
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(39, 1);
+  display.print("BUBBLE GAME");
+
+  display.drawLine(0, 11, 127, 11, SSD1306_WHITE);
+
+  // Ground
+  display.drawLine(
+    0, GROUND_Y, 127, GROUND_Y,
+    SSD1306_WHITE
+  );
+
+  // Draw all bubbles
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+
+    int x = (int)round(bubbleX[i]);
+    int y = GROUND_Y - bubbleRadius[i];
+
+    display.drawCircle(
+      x, y, bubbleRadius[i],
+      SSD1306_WHITE
+    );
+
+    if (bubbleRadius[i] >= 4) {
+
+      display.drawPixel(
+        x - 1, y - 1,
+        SSD1306_WHITE
+      );
+    }
+  }
+
+  display.display();
+}
+
+// =====================================================
+// CURRENT SCREEN
+// =====================================================
+
+void drawCurrentFace() {
+
+  if (gameMode) {
+    drawBubbleGameScreen();
+    return;
+  }
+
+  if (distanceModeEnabled) {
+    drawDistanceScreen();
+    return;
+  }
+
+  if (currentFace == HAPPY) {
+    drawHappy();
+  }
+  else if (currentFace == AMAZED) {
+    drawAmazed();
+  }
+  else if (currentFace == DIZZY) {
+    drawDizzy();
+  }
+}
+
+// =====================================================
+// EXPRESSION REQUEST
+// =====================================================
+
+void requestExpression(Face newFace, unsigned long duration) {
+
+  unsigned long now = millis();
+
+  if (
+    newFace == AMAZED &&
+    currentFace == DIZZY &&
+    now < expressionUntil
+  ) {
+    return;
+  }
+
+  expressionUntil = now + duration;
+
+  if (candidateFace != newFace) {
+
+    candidateFace = newFace;
+    candidateSince = now;
+  }
+}
+
+// =====================================================
+// EXPRESSION UPDATE
+// =====================================================
+
+void updateExpressions() {
+
+  unsigned long now = millis();
+
+  if (now - lastSensorRead < SENSOR_INTERVAL) {
+    return;
+  }
+
+  lastSensorRead = now;
+
+  if (!readMotion()) {
+    return;
+  }
+
+  if (firstSensorReading) {
+
+    previousAX = ax;
+    previousAY = ay;
+    previousAZ = az;
+
+    firstSensorReading = false;
+    return;
+  }
+
+  float movement =
+    abs(ax - previousAX) +
+    abs(ay - previousAY) +
+    abs(az - previousAZ);
+
+  previousAX = ax;
+  previousAY = ay;
+  previousAZ = az;
+
+  if (movement >= DIZZY_MOVEMENT) {
+
+    requestExpression(DIZZY, DIZZY_DURATION);
+  }
+  else if (movement >= AMAZED_MOVEMENT) {
+
+    requestExpression(AMAZED, AMAZED_DURATION);
+  }
+
+  if (now >= expressionUntil) {
+
+    if (candidateFace != HAPPY) {
+
+      candidateFace = HAPPY;
+      candidateSince = now;
+    }
+  }
+
+  if (
+    candidateFace != currentFace &&
+    now - candidateSince >= CHANGE_DELAY &&
+    now - lastFaceChange >= MIN_FACE_TIME
+  ) {
+
+    currentFace = candidateFace;
+    lastFaceChange = now;
+
+    drawCurrentFace();
+  }
+}
+
+// =====================================================
+// MPU6050 FUNCTIONS
+// =====================================================
+
+void writeRegister(byte reg, byte value) {
+
+  Wire.beginTransmission(MPU_ADDRESS);
+  Wire.write(reg);
+  Wire.write(value);
+  Wire.endTransmission();
+}
+
+bool readMotion() {
+
+  Wire.beginTransmission(MPU_ADDRESS);
+  Wire.write(0x3B);
+
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+
+  if (
+    Wire.requestFrom(
+      (uint8_t)MPU_ADDRESS,
+      (uint8_t)6
+    ) != 6
+  ) {
+    return false;
+  }
+
+  ax = (int16_t)((Wire.read() << 8) | Wire.read());
+  ay = (int16_t)((Wire.read() << 8) | Wire.read());
+  az = (int16_t)((Wire.read() << 8) | Wire.read());
+
+  return true;
+}
+
+void setupMPU() {
+
+  writeRegister(0x6B, 0x00);
+  delay(100);
+
+  writeRegister(0x1C, 0x00);
+  writeRegister(0x1A, 0x03);
+}
+
+// =====================================================
+// BUBBLE GAME START
+// =====================================================
+
+void startBubbleGame() {
+
+  float initialPositions[BUBBLE_COUNT] = {
+    18, 35, 52, 69, 86, 103
+  };
+
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+    bubbleX[i] = initialPositions[i];
+  }
+
+  gameVelocityX = 0;
+
+  // Calibrate starting orientation
+  if (readMotion()) {
+    gameCenterAY = ay;
+  }
+
+  gameMode = true;
+
+  distanceModeEnabled = false;
+  distanceValid = false;
+
+  lastGameUpdate = millis();
+
+  drawBubbleGameScreen();
+
+  Serial.println("Bubble Game Started");
+}
+
+// =====================================================
+// BUBBLE GAME DEADZONE
+// =====================================================
+
+float applyGameDeadzone(float value) {
+
+  if (fabs(value) < GAME_DEADZONE) {
+    return 0;
+  }
+
+  if (value > 0) {
+    return value - GAME_DEADZONE;
+  }
+
+  return value + GAME_DEADZONE;
+}
+
+// =====================================================
+// BUBBLE GAME UPDATE
+// =====================================================
+
+void updateBubbleGame() {
+
+  unsigned long now = millis();
+
+  if (now - lastGameUpdate < GAME_INTERVAL) {
+    return;
+  }
+
+  lastGameUpdate = now;
+
+  if (!readMotion()) {
+    return;
+  }
+
+  // Read tilt relative to starting position
+  float tilt = (float)ay - gameCenterAY;
+
+  tilt = applyGameDeadzone(tilt);
+
+  // Tilt controls acceleration
+  float acceleration = constrain(
+    tilt / 30000.0,
+    -GAME_ACCELERATION,
+    GAME_ACCELERATION
+  );
+
+  // Apply acceleration
+  gameVelocityX += acceleration;
+
+  // Natural friction
+  gameVelocityX *= GAME_FRICTION;
+
+  // Maximum speed
+  gameVelocityX = constrain(
+    gameVelocityX,
+    -GAME_MAX_SPEED,
+    GAME_MAX_SPEED
+  );
+
+  // Calculate new positions
+  float nextPositions[BUBBLE_COUNT];
+
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+    nextPositions[i] = bubbleX[i] + gameVelocityX;
+  }
+
+  // Left boundary collision
+  if (
+    nextPositions[0] - bubbleRadius[0] < 0
+  ) {
+
+    float correction =
+      -(nextPositions[0] - bubbleRadius[0]);
+
+    for (int i = 0; i < BUBBLE_COUNT; i++) {
+      nextPositions[i] += correction;
+    }
+
+    gameVelocityX = fabs(gameVelocityX);
+  }
+
+  // Right boundary collision
+  if (
+    nextPositions[BUBBLE_COUNT - 1] +
+    bubbleRadius[BUBBLE_COUNT - 1] > 127
+  ) {
+
+    float correction =
+      127 -
+      (
+        nextPositions[BUBBLE_COUNT - 1] +
+        bubbleRadius[BUBBLE_COUNT - 1]
+      );
+
+    for (int i = 0; i < BUBBLE_COUNT; i++) {
+      nextPositions[i] += correction;
+    }
+
+    gameVelocityX = -fabs(gameVelocityX);
+  }
+
+  // Apply positions to all bubbles
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+    bubbleX[i] = nextPositions[i];
+  }
+
+  drawBubbleGameScreen();
+}
+
+// =====================================================
+// ULTRASONIC MEASUREMENT
+// =====================================================
+
+float measureDistance() {
+
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  unsigned long duration = pulseIn(
+    ECHO_PIN,
+    HIGH,
+    25000UL
+  );
+
+  if (duration == 0) {
+    return -1;
+  }
+
+  float distance = duration * 0.0343 / 2.0;
+
+  if (distance < 2 || distance > 400) {
+    return -1;
+  }
+
+  return distance;
+}
+
+// =====================================================
+// RETURN TO COMPANION MODE
+// =====================================================
+
+void returnToCompanionMode() {
+
+  if (studyScreen && studying) {
+    accumulatedTime += millis() - sessionStart;
+  }
+
+  studyScreen = false;
+  studying = false;
+
+  gameMode = false;
+  distanceModeEnabled = false;
+
+  distanceValid = false;
+
+  currentFace = HAPPY;
+  candidateFace = HAPPY;
+
+  expressionUntil = 0;
+
+  candidateSince = millis();
+  lastFaceChange = millis();
+
+  firstSensorReading = true;
+
+  lastDistanceRead = 0;
+
+  waitingForSecondClick = false;
+  buttonWasPressed = false;
+  longPressHandled = false;
+
+  drawHappy();
+
+  Serial.println("Companion Mode ON");
+}
+
+// =====================================================
+// DISTANCE BUTTON HANDLING
+// =====================================================
+
+void updateDistanceMode() {
+
+  unsigned long now = millis();
+
+  bool reading = digitalRead(DISTANCE_BUTTON);
+
+  if (reading != lastDistanceButtonReading) {
+
+    lastDistanceButtonChange = now;
+    lastDistanceButtonReading = reading;
+  }
+
+  if (
+    now - lastDistanceButtonChange >= DISTANCE_DEBOUNCE
+  ) {
+
+    if (reading != stableDistanceButtonState) {
+
+      stableDistanceButtonState = reading;
+
+      if (stableDistanceButtonState == LOW) {
+
+        distanceButtonPressed = true;
+        distanceButtonPressTime = now;
+        distanceLongPressHandled = false;
+      }
+      else {
+
+        if (
+          distanceButtonPressed &&
+          !distanceLongPressHandled &&
+          !studyScreen &&
+          !gameMode
+        ) {
+
+          distanceModeEnabled = !distanceModeEnabled;
+
+          distanceValid = false;
+          lastDistanceRead = 0;
+
+          drawCurrentFace();
+
+          Serial.println(
+            distanceModeEnabled ?
+            "Distance Mode ON" :
+            "Companion Mode ON"
+          );
+        }
+
+        distanceButtonPressed = false;
+      }
+    }
+  }
+
+  // Long press to return to Companion Mode
+  if (
+    distanceButtonPressed &&
+    !distanceLongPressHandled &&
+    now - distanceButtonPressTime >= LONG_PRESS_TIME
+  ) {
+
+    distanceLongPressHandled = true;
+
+    returnToCompanionMode();
+  }
+
+  if (studyScreen || gameMode || !distanceModeEnabled) {
+    return;
+  }
+
+  // Read distance periodically
+  if (
+    now - lastDistanceRead >= DISTANCE_INTERVAL
+  ) {
+
+    lastDistanceRead = now;
+
+    float result = measureDistance();
+
+    if (result >= 0) {
+
+      distanceCm = result;
+      distanceValid = true;
+    }
+    else {
+
+      distanceValid = false;
+    }
+
+    drawDistanceScreen();
+  }
+}
+
+// =====================================================
+// STUDY TIMER
+// =====================================================
+
+unsigned long getStudyTime() {
+
+  if (studying) {
+    return accumulatedTime + millis() - sessionStart;
+  }
+
+  return accumulatedTime;
+}
+
+void drawStudyScreen() {
+
+  display.clearDisplay();
+
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(36, 5);
+  display.print("FOCUS MODE");
+
+  unsigned long totalSeconds = getStudyTime() / 1000;
+
+  unsigned int minutes = totalSeconds / 60;
+  unsigned int seconds = totalSeconds % 60;
+
+  char timerText[10];
+
+  sprintf(
+    timerText,
+    "%02u:%02u",
+    minutes,
+    seconds
+  );
+
+  display.setTextSize(3);
+
+  int16_t x1, y1;
+  uint16_t w, h;
+
+  display.getTextBounds(
+    timerText, 0, 0, &x1, &y1, &w, &h
+  );
+
+  display.setCursor(
+    (SCREEN_WIDTH - w) / 2,
+    23
+  );
+
+  display.print(timerText);
+
+  display.setTextSize(1);
+  display.setCursor(45, 54);
+
+  if (studying) {
+    display.print("STUDYING");
+  }
+  else {
+    display.print("PAUSED");
+  }
+
+  display.display();
+}
+
+// =====================================================
+// STUDY MODE ACTIONS
+// =====================================================
+
+void startStudy() {
+
+  studyScreen = true;
+  studying = true;
+
+  sessionStart = millis();
+
+  drawStudyScreen();
+}
+
+void pauseStudy() {
+
+  if (studying) {
+
+    accumulatedTime += millis() - sessionStart;
+    studying = false;
+  }
+
+  drawStudyScreen();
+}
+
+void resumeStudy() {
+
+  studying = true;
+  sessionStart = millis();
+
+  drawStudyScreen();
+}
+
+void resetStudy() {
+
+  accumulatedTime = 0;
+
+  if (studyScreen) {
+
+    studying = true;
+    sessionStart = millis();
+  }
+
+  drawStudyScreen();
+}
+
+void exitStudy() {
+
+  returnToCompanionMode();
+}
+
+// =====================================================
+// STUDY BUTTON ACTIONS
+// =====================================================
+
+void handleSinglePress() {
+
+  if (!studyScreen && !gameMode) {
+    startStudy();
+  }
+  else if (studyScreen && studying) {
+    pauseStudy();
+  }
+  else if (studyScreen && !studying) {
+    resumeStudy();
+  }
+}
+
+void handleDoublePress() {
+
+  if (studyScreen) {
+    resetStudy();
+  }
+  else if (!gameMode) {
+    startBubbleGame();
+  }
+}
+
+void handleLongPress() {
+
+  returnToCompanionMode();
+}
+
+// =====================================================
+// STUDY BUTTON HANDLING
+// =====================================================
+
+void handleButton() {
+
+  unsigned long now = millis();
+
+  bool reading = digitalRead(STUDY_BUTTON);
+
+  if (reading != lastButtonReading) {
+
+    lastButtonChange = now;
+    lastButtonReading = reading;
+  }
+
+  if (now - lastButtonChange >= DEBOUNCE_TIME) {
+
+    if (reading != stableButtonState) {
+
+      stableButtonState = reading;
+
+      if (stableButtonState == LOW) {
+
+        buttonPressTime = now;
+        buttonWasPressed = true;
+        longPressHandled = false;
+      }
+      else {
+
+        if (buttonWasPressed && !longPressHandled) {
+
+          if (
+            waitingForSecondClick &&
+            now - lastClickTime <= DOUBLE_CLICK_TIME
+          ) {
+
+            waitingForSecondClick = false;
+            handleDoublePress();
+          }
+          else {
+
+            if (waitingForSecondClick) {
+
+              waitingForSecondClick = false;
+              handleSinglePress();
+            }
+
+            waitingForSecondClick = true;
+            lastClickTime = now;
+          }
+        }
+
+        buttonWasPressed = false;
+      }
+    }
+  }
+
+  // Long press
+  if (
+    stableButtonState == LOW &&
+    buttonWasPressed &&
+    !longPressHandled &&
+    now - buttonPressTime >= LONG_PRESS_TIME
+  ) {
+
+    longPressHandled = true;
+
+    handleLongPress();
+  }
+
+  // Single press detection
+  if (
+    waitingForSecondClick &&
+    now - lastClickTime > DOUBLE_CLICK_TIME
+  ) {
+
+    waitingForSecondClick = false;
+
+    handleSinglePress();
+  }
+}
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  Wire.begin(SDA_PIN, SCL_PIN);
+
+  pinMode(STUDY_BUTTON, INPUT_PULLUP);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  pinMode(DISTANCE_BUTTON, INPUT_PULLUP);
+
+  lastDistanceButtonReading =
+    digitalRead(DISTANCE_BUTTON);
+
+  stableDistanceButtonState =
+    lastDistanceButtonReading;
+
+  // OLED initialization
+  if (
+    !display.begin(
+      SSD1306_SWITCHCAPVCC,
+      OLED_ADDRESS
+    )
+  ) {
+
+    Serial.println("OLED initialization failed");
+
+    while (true) {
+      delay(100);
+    }
+  }
+
+  display.clearDisplay();
+  display.display();
+
+  // MPU6050 initialization
+  setupMPU();
+
+  delay(200);
+
+  drawCurrentFace();
+
+  candidateSince = millis();
+  lastFaceChange = millis();
+
+  Serial.println("Venu is ready!");
+}
+
+// =====================================================
+// MAIN LOOP
+// =====================================================
+
+void loop() {
+
+  handleButton();
+
+  updateDistanceMode();
+
+  if (studyScreen) {
+
+    if (
+      millis() - lastTimerRefresh >= TIMER_REFRESH
+    ) {
+
+      lastTimerRefresh = millis();
+
+      drawStudyScreen();
+    }
+  }
+  else if (gameMode) {
+
+    updateBubbleGame();
+  }
+  else if (distanceModeEnabled) {
+
+    // Distance screen is updated separately
+  }
+  else {
+
+    updateExpressions();
+  }
+}
+
